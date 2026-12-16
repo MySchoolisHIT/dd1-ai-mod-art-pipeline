@@ -12,12 +12,12 @@
 
 ## 核心特性
 
-- **混合序列帧架构（Hybrid Flipbook）**：只把视频生成额度用在最影响观感的 3 个循环动画（`idle`、`combat`、`walk`）；攻击、防御、扎营与调查采用“静态单帧 + `fx_overlay` 渐变 + 继承 DD1 骨骼位移曲线”。
+- **混合序列帧架构（Hybrid Flipbook）**：只把视频生成额度用在最影响观感的 3 个循环动画（`idle`、`combat`、`walk`）；攻击采用“静态单帧 + 单一 `.fx` 来源 + Spine 骨骼 `20` 位移曲线”，`defend` 与 `defend_<mode>` 严格遵循 18/18 原版英雄实证规律保持 **`dur = 0.000s` 静止姿态（`bones: []`）**，消除闪避循环抖动。
 - **严格 PMA 数学转换与零容忍审计**：所有导出图集严格满足 `max(R,G,B) <= Alpha` 且 `Alpha == 0 => RGB == 0`，配合 `pma_audit.py` 自动审计与 `from_pma()` 还原，彻底消除游戏内白边。
-- **单步态周期自动切帧**：`find_walk_stride.py` 通过下半身 45% 区域灰度 L1 曲线自动跳过“半步换脚极小值”，精确截取一个完整同脚周期，解决 AI 走路视频压缩进 1 秒后鬼畜狂奔的问题。
-- **前后端职责解耦**：提示词只负责不可逆的几何结构、墨线切分与留白边距；阴影压暗、羊皮纸泛黄、发光特效保护与**帧锁噪点（Frame-Locked Grain）**全部交给确定性代码（`dd1_grade.py`）处理。
-- **纯 Python Spine 2.1.27 `.skel` 打包与往返校验**：支持零外部商业软件依赖的 `.skel` 读写与 `spine21.py` 字节级往返验证，并按脚底质心统一锚定地面阴影。
-- **即插即用的 AI Agent Skill**：既可纯命令行运行，也可直接放入支持 `SKILL.md` 的 AI 编程代理中作为技能使用。
+- **单步态周期自动切帧**：`find_walk_stride.py` 通过下半身 45% 区域灰度 L1 曲线（自动过滤峰值平顶并支持 RGBA 透明度加权）跳过“半步换脚极小值”，精确截取一个完整同脚周期。
+- **解剖身高对齐与自适应分级调色**：`audit_world_scales.py` 在统一地面基线（默认 `y_bot = 0.0u`，支持 `--y-offset`）上核查全部动作并按**头顶至脚底解剖身高**对齐（避免高领/王冠/长柄法杖压小人体比例）；`dd1_grade.py` + `grade_compare_board.py` 提供 5+1 双峰分级预设、发光色保护与**帧锁噪点**。
+- **纯 Python Spine 2.1.27 `.skel` 打包与多形态零新增贴图别名**：支持零外部商业软件依赖的 `.skel` 读写、`spine21.py` 字节级往返验证、`<= 3072x2048` 自动缩帧适配，以及多形态 `combat_<mode>` / `defend_<mode>` 零新增 PNG 复用。
+- **即插即用的 AI Agent Skill**：既可纯命令行运行（含 `ai_image.py --check-models` 模型探测），也可直接放入支持 `SKILL.md` 的 AI 编程代理中作为技能使用。
 
 ---
 
@@ -26,9 +26,9 @@
 ### 1. 五阶段门控工作流（Gate 0 – Gate 4）
 1. **Gate 0 — 备份与密钥卫生**：操作前备份现有 `mod/` 美术资源；API 密钥与地址全部通过环境变量读取。
 2. **Gate 1 — 概念与参考锁定（0 视频消耗）**：提取单帧未打光原版英雄作为 ~3.8–4.1 头身比例蓝图，拼装 Master Reference Card，并锁定单帧画风参考图。
-3. **Gate 2 — 单动作端到端验证（仅跑 `idle`）**：生成首尾帧闭环的 `idle` 视频，抠图打包并导出与未打光参考英雄的并排预览 GIF，确认比例和贴图无误后再烧后续视频额度。
-4. **Gate 3 — 全姿势总览校验**：在提交剩余视频和批产前，先在 Contact Board 上核查 `combat` / 起手半步 `walk` 主帧的肩臂解剖、武器左右手和 `>=12%` 留白。
-5. **Gate 4 — 分级调色、PMA 打包、审计与发布**：对精灵应用 `post_heavy_v2`、对封面应用 `cover_dd1`，跑通 `pma_audit.py`（0 失败），刷新 `modfiles.txt`，本地实机测试后再推送工坊。
+3. **Gate 2 — 单动作端到端验证（仅跑 `idle`）**：生成首尾帧闭环且锁定右向视线的 `idle` 视频，抠图打包并导出与未打光参考英雄的并排预览 GIF，确认比例和贴图无误后再烧后续视频额度。
+4. **Gate 3 — 全姿势总览与统一比例审计**：在提交剩余视频和批产前，核查 `combat` / 起手半步 `walk` 主帧的肩臂解剖、武器左右手与 `>=12%` 留白，并用 `audit_world_scales.py` 在统一地面基线（`y_bot = 0.0u`，按解剖身高对齐）上完成全动作核验。
+5. **Gate 4 — 自适应调色、PMA 打包、审计与发布**：通过 `recommend_dd1_preset()` + `grade_compare_board.py` 选定预设（避免二次压黑暗色立绘/封面），派生 4 套独立 `_A/_B/_C/_D` 皮肤，跑通 `pma_audit.py`（0 失败），隔离干净的工坊目录 `mod/`（含 `modfiles.txt`、0 `starting_save/`、`Short <= 255B`、`Desc < 8,000B`）与本地测试目录 `mods/<Mod>/` 及独立 `1920x1080` 双语照片墙 `<Mod>_workshop_gallery/`，实机验收后再推送工坊。
 
 ### 2. 前后端职责切分
 
@@ -54,15 +54,17 @@ dd1-ai-mod-art-pipeline/
 │   ├── prompt_and_api_playbook.md  # 参考图锁定、单步态数学、图集切分与自检清单
 │   └── retrospective_zh.md         # 工程实战复盘与真实踩坑记录
 ├── scripts/
-│   ├── video_to_frames.py          # FFmpeg 抽帧 + 绿/蓝幕智能抠图去溢色 + 预览图与循环接缝报告
-│   ├── find_walk_stride.py         # 下半身 L1 曲线分析器，自动定位单个完整步态周期
-│   ├── pack_flipbook.py            # 帧归一化、脚底锚定、可选调色与 PMA 图集/.atlas/.skel 打包
-│   ├── dd1_grade.py                # Straight-Alpha 后期分级预设 + 帧锁噪点 + 发光特效掩码保护
-│   ├── grade_mod_sprites.py        # 幂等批量调色工具（自动从备份读取，同步多配色皮肤与封面）
+│   ├── video_to_frames.py          # FFmpeg 抽帧 + 绿/蓝幕智能抠图、分色去溢色 + pad_on_chroma 预清理
+│   ├── find_walk_stride.py         # 下半身 L1 谷底分析器（过滤峰值平顶、兼容 RGBA），定位单个完整步态周期
+│   ├── pack_flipbook.py            # 帧归一化、贴地锚定（--y-offset）、3072x2048 自动适配与 PMA/.atlas/.skel 打包
+│   ├── audit_world_scales.py       # 全动作统一 Spine 2.1.27 世界身高与接地基线对比审计图生成
+│   ├── dd1_grade.py                # Straight-Alpha 5+1 双峰分级预设 + recommend_dd1_preset + 帧锁噪点
+│   ├── grade_compare_board.py      # 真实地牢背景上的多预设调色并排对照图生成
+│   ├── grade_mod_sprites.py        # 幂等按皮肤独立调色工具（默认 --skins A）及可选封面分级
 │   ├── pma_audit.py                # 全量 PNG 零容忍 PMA 合规审计
 │   ├── spine21.py                  # Spine 2.1.x 二进制 .skel 读写与字节级往返校验
-│   ├── update_modfiles.py          # 生成按字典序排列的 UTF-8 无 BOM / LF 格式 modfiles.txt
-│   ├── ai_image.py                 # 通用 OpenAI 兼容 /v1/images 生图/改图脚本
+│   ├── update_modfiles.py          # 生成按字典序排列的 UTF-8 无 BOM / LF 格式 modfiles.txt（排除 starting_save 与 .log）
+│   ├── ai_image.py                 # 通用 OpenAI 兼容 /v1/images 生图/改图脚本（支持 --check-models 模型探测）
 │   ├── seedance_video.py           # 跨平台 Seedance 兼容图生视频任务提交与轮询脚本
 │   └── seedance_video.ps1          # Windows PowerShell 版 Seedance 图生视频脚本
 └── tests/

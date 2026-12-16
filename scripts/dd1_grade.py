@@ -13,6 +13,51 @@ EMISSIVE_HUES = ("cool_cyan", "warm_gold", "crimson", "fel_green", "auto", "none
 
 PRESETS = {
     "none": None,
+    "dark_lift": {
+        "shadow_thresh": 22.0,
+        "shadow_power": 1.45,
+        "mid_gamma": 0.88,
+        "hi_cap": 226.0,
+        "warm_grime": 0.05,
+        "static_grain": 0.08,
+        "anim_grain": 0.05,
+    },
+    "dark_preserve": {
+        "shadow_thresh": 26.0,
+        "shadow_power": 1.55,
+        "mid_gamma": 1.00,
+        "hi_cap": 220.0,
+        "warm_grime": 0.06,
+        "static_grain": 0.08,
+        "anim_grain": 0.05,
+    },
+    "subtle": {
+        "shadow_thresh": 42.0,
+        "shadow_power": 2.00,
+        "mid_gamma": 1.07,
+        "hi_cap": 212.0,
+        "warm_grime": 0.10,
+        "static_grain": 0.09,
+        "anim_grain": 0.06,
+    },
+    "subtle_dark": {
+        "shadow_thresh": 47.0,
+        "shadow_power": 2.15,
+        "mid_gamma": 1.10,
+        "hi_cap": 208.0,
+        "warm_grime": 0.11,
+        "static_grain": 0.09,
+        "anim_grain": 0.06,
+    },
+    "medium_dark": {
+        "shadow_thresh": 52.0,
+        "shadow_power": 2.30,
+        "mid_gamma": 1.13,
+        "hi_cap": 204.0,
+        "warm_grime": 0.12,
+        "static_grain": 0.10,
+        "anim_grain": 0.065,
+    },
     "balanced": {
         "shadow_thresh": 64.0,
         "shadow_power": 2.6,
@@ -43,7 +88,7 @@ PRESETS = {
 }
 
 
-def compute_emissive_mask(rgb, alpha, emissive_hue="cool_cyan"):
+def compute_emissive_mask(rgb, alpha, emissive_hue="none"):
     """Detect glowing emissive VFX & nearby hot cores while excluding dark base cloth."""
     if emissive_hue not in EMISSIVE_HUES:
         raise ValueError(f"Unknown emissive_hue: {emissive_hue}")
@@ -155,8 +200,13 @@ def apply_dd1_grade(
     grain_strength=None,
     locked_grain=None,
     protect_emissive=True,
-    emissive_hue="cool_cyan",
+    emissive_hue="none",
     seed=42,
+    shadow_thresh=None,
+    shadow_power=None,
+    mid_gamma=None,
+    hi_cap=None,
+    warm_grime=None,
 ):
     """Apply DD1 Route B grading to a straight-alpha RGBA image and return a new straight-alpha RGBA image."""
     if preset not in PRESETS:
@@ -165,11 +215,11 @@ def apply_dd1_grade(
     if cfg is None:
         return im.convert("RGBA").copy()
 
-    shadow_thresh = cfg["shadow_thresh"]
-    shadow_power = cfg["shadow_power"]
-    mid_gamma = cfg["mid_gamma"]
-    hi_cap = cfg["hi_cap"]
-    warm_grime = cfg["warm_grime"]
+    shadow_thresh = float(cfg["shadow_thresh"] if shadow_thresh is None else shadow_thresh)
+    shadow_power = float(cfg["shadow_power"] if shadow_power is None else shadow_power)
+    mid_gamma = float(cfg["mid_gamma"] if mid_gamma is None else mid_gamma)
+    hi_cap = float(cfg["hi_cap"] if hi_cap is None else hi_cap)
+    warm_grime = float(cfg["warm_grime"] if warm_grime is None else warm_grime)
     g_strength = cfg["static_grain"] if grain_strength is None else float(grain_strength)
 
     arr = np.asarray(im.convert("RGBA")).astype(np.float32)
@@ -233,3 +283,40 @@ def apply_dd1_grade(
     )
     out[..., 3] = alpha.astype(np.uint8)
     return Image.fromarray(out, "RGBA")
+
+
+def measure_luminance_stats(im, alpha_thresh=20):
+    """Measure non-transparent luminance stats (mean, median, p90, % near-black/shadow) of a straight-alpha RGBA image."""
+    arr = np.asarray(im.convert("RGBA")).astype(np.float32)
+    mask = arr[..., 3] > alpha_thresh
+    if not np.any(mask):
+        return {"mean": 0.0, "p50": 0.0, "p90": 0.0, "dark25_pct": 100.0, "dark64_pct": 100.0}
+    lum = (0.2126 * arr[..., 0] + 0.7152 * arr[..., 1] + 0.0722 * arr[..., 2])[mask]
+    return {
+        "mean": float(lum.mean()),
+        "p50": float(np.percentile(lum, 50)),
+        "p90": float(np.percentile(lum, 90)),
+        "dark25_pct": float(100.0 * (lum < 25.0).mean()),
+        "dark64_pct": float(100.0 * (lum < 64.0).mean()),
+    }
+
+
+def recommend_dd1_preset(im):
+    """Suggest a starting DD1 grade preset using bimodal luminance diagnostics (mean, p50, dark25, dark64).
+
+    Distinguishes genuinely dark-ink monsters (low mean AND low p50) from soft mid-grey/painterly renders
+    that have moderate mean/dark64 but elevated p50, preventing inverted preset recommendations.
+    """
+    st = measure_luminance_stats(im)
+    mean, p50, d25, d64 = st["mean"], st["p50"], st["dark25_pct"], st["dark64_pct"]
+    if mean <= 26.0 and p50 <= 12.0:
+        return "dark_lift"
+    if (mean <= 36.0 and p50 <= 14.0) or (d64 >= 80.0 and p50 <= 12.0 and d25 >= 58.0):
+        return "dark_preserve"
+    if mean <= 44.0:
+        return "subtle_dark" if p50 >= 16.0 else "subtle"
+    if mean <= 52.0:
+        return "medium_dark"
+    if mean <= 60.0:
+        return "balanced"
+    return "post_heavy_v2"

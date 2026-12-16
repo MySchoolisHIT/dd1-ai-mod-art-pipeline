@@ -1,8 +1,9 @@
 """Hero-agnostic DD1 Route B grading batch tool for mod spritesheets and optional covers.
 
-Idempotently backs up `<hero>_A/anim/*.png` (and optional cover assets) before grading,
-always reads from the pristine backup so repeated runs never double-grade, skips `floor`
-and `fx_overlay` atlas regions, uses frame-locked grain on flipbooks (>4 regions),
+Idempotently backs up each specified skin's `anim/*.png` (and optional cover assets) before grading,
+reads from each skin's pristine backup so repeated runs never double-grade or overwrite distinct
+`_B/_C/_D` palette variants (pass `--sync-to-skins` only when mirroring `_A` intentionally),
+skips `floor` and `fx_overlay` atlas regions, uses frame-locked grain on flipbooks (>4 regions),
 and converts final sheets back to strict PMA (`to_pma()`).
 """
 import argparse
@@ -42,44 +43,26 @@ def parse_atlas_strict(path):
     return out
 
 
-def ensure_anim_backup(skin_a_anim, backup_anim):
+def ensure_anim_backup(skin_anim, backup_anim):
     if os.path.isdir(backup_anim) and glob.glob(os.path.join(backup_anim, "*.png")):
         return
     os.makedirs(backup_anim, exist_ok=True)
-    srcs = sorted(glob.glob(os.path.join(skin_a_anim, "*.png")))
+    srcs = sorted(glob.glob(os.path.join(skin_anim, "*.png")))
     if not srcs:
-        raise SystemExit(f"No PNGs found in {skin_a_anim}")
+        raise SystemExit(f"No PNGs found in {skin_anim}")
     for p in srcs:
         shutil.copy2(p, os.path.join(backup_anim, os.path.basename(p)))
     print(f"Backed up {len(srcs)} anim PNGs to {backup_anim}")
 
 
-def main():
-    ap = argparse.ArgumentParser(description="Apply DD1 Route B grading to hero anim spritesheets (and optional covers).")
-    ap.add_argument("--mod-root", required=True, help="Path to mod root directory")
-    ap.add_argument("--hero", required=True, help="Hero identifier (e.g., my_hero)")
-    ap.add_argument("--skins", nargs="+", default=["A", "B", "C", "D"], help="Hero palette suffixes to sync (default: A B C D)")
-    ap.add_argument("--preset", choices=list(PRESETS.keys()), default="post_heavy_v2", help="Grading preset for sprites (default: post_heavy_v2)")
-    ap.add_argument("--backup-dir", default=None, help="Backup directory (default: <mod-root>/../art_preview/pre_dd1_grade_backup/<hero>)")
-    ap.add_argument("--include-covers", action="store_true", help="Also grade preview_icon.png and <hero>_guild_header.png using cover_dd1")
-    ap.add_argument("--no-emissive-protect", action="store_true", help="Disable emissive VFX hue protection during grading")
-    ap.add_argument("--emissive-hue", choices=list(EMISSIVE_HUES), default="cool_cyan", help="Emissive VFX hue preset to protect from grading (default: cool_cyan)")
-    a = ap.parse_args()
+def grade_skin_anim(hero, hero_dir, anim_dir, skin, backup_root, preset, protect, emissive_hue, sync_targets=None):
+    """Grade one skin's anim spritesheets from its own pristine backup, optionally syncing to other skins."""
+    skin_anim = os.path.join(hero_dir, f"{hero}_{skin}", "anim")
+    backup_anim = os.path.join(backup_root, f"{hero}_{skin}", "anim")
+    ensure_anim_backup(skin_anim, backup_anim)
 
-    mod_root = os.path.abspath(a.mod_root)
-    hero_dir = os.path.join(mod_root, "heroes", a.hero)
-    anim_dir = os.path.join(hero_dir, "anim")
-    primary_skin = a.skins[0]
-    skin_primary_anim = os.path.join(hero_dir, f"{a.hero}_{primary_skin}", "anim")
-
-    backup_root = os.path.abspath(a.backup_dir) if a.backup_dir else os.path.abspath(os.path.join(mod_root, "..", "art_preview", "pre_dd1_grade_backup", a.hero))
-    backup_anim = os.path.join(backup_root, f"{a.hero}_{primary_skin}", "anim")
-    ensure_anim_backup(skin_primary_anim, backup_anim)
-
-    cfg = PRESETS[a.preset]
-    protect = not a.no_emissive_protect
+    cfg = PRESETS[preset]
     src_pngs = sorted(glob.glob(os.path.join(backup_anim, "*.png")))
-
     for src_p in src_pngs:
         fn = os.path.basename(src_p)
         stem = os.path.splitext(fn)[0]
@@ -89,7 +72,8 @@ def main():
 
         regs = parse_atlas_strict(atlas_p)
         char_regs = [(n, r) for n, r in regs.items() if n not in ("floor", "fx_overlay")]
-        straight_sheet = from_pma(Image.open(src_p).convert("RGBA"))
+        with Image.open(src_p) as raw_im:
+            straight_sheet = from_pma(raw_im.convert("RGBA"))
         out_sheet = straight_sheet.copy()
 
         if cfg is not None and char_regs:
@@ -108,22 +92,51 @@ def main():
                 lg = locked_grain[:h, :w] if locked_grain is not None else None
                 graded = apply_dd1_grade(
                     crop,
-                    preset=a.preset,
+                    preset=preset,
                     grain_strength=g_str,
                     locked_grain=lg,
                     protect_emissive=protect,
-                    emissive_hue=a.emissive_hue,
+                    emissive_hue=emissive_hue,
                     seed=42,
                 )
                 out_sheet.paste(graded, (x, y))
 
-        dst_primary = os.path.join(skin_primary_anim, fn)
-        to_pma(out_sheet).save(dst_primary)
-        for suf in a.skins[1:]:
-            dst_s = os.path.join(hero_dir, f"{a.hero}_{suf}", "anim", fn)
-            os.makedirs(os.path.dirname(dst_s), exist_ok=True)
-            shutil.copy2(dst_primary, dst_s)
-        print(f"Graded {fn} ({len(char_regs)} regions) -> skins {','.join(a.skins)}")
+        dst_skin = os.path.join(skin_anim, fn)
+        to_pma(out_sheet).save(dst_skin)
+        if sync_targets:
+            for suf in sync_targets:
+                dst_s = os.path.join(hero_dir, f"{hero}_{suf}", "anim", fn)
+                os.makedirs(os.path.dirname(dst_s), exist_ok=True)
+                shutil.copy2(dst_skin, dst_s)
+            print(f"Graded {fn} ({len(char_regs)} regions) -> skins {skin} synced to {','.join(sync_targets)}")
+        else:
+            print(f"Graded {fn} ({len(char_regs)} regions) -> skin {skin}")
+
+
+def main():
+    ap = argparse.ArgumentParser(description="Apply DD1 Route B grading to hero anim spritesheets (and optional covers).")
+    ap.add_argument("--mod-root", required=True, help="Path to mod root directory")
+    ap.add_argument("--hero", required=True, help="Hero identifier (e.g., my_hero)")
+    ap.add_argument("--skins", nargs="+", default=["A"], help="Hero palette suffixes to grade independently (default: A)")
+    ap.add_argument("--sync-to-skins", action="store_true", help="Copy graded first skin sheets onto remaining --skins instead of grading each independently")
+    ap.add_argument("--preset", choices=list(PRESETS.keys()), default="post_heavy_v2", help="Grading preset for sprites (default: post_heavy_v2)")
+    ap.add_argument("--backup-dir", default=None, help="Backup directory (default: <mod-root>/../art_preview/pre_dd1_grade_backup/<hero>)")
+    ap.add_argument("--include-covers", action="store_true", help="Also grade preview_icon.png and <hero>_guild_header.png using cover_dd1")
+    ap.add_argument("--no-emissive-protect", action="store_true", help="Disable emissive VFX hue protection during grading")
+    ap.add_argument("--emissive-hue", choices=list(EMISSIVE_HUES), default="none", help="Emissive VFX hue preset to protect from grading (default: none)")
+    a = ap.parse_args()
+
+    mod_root = os.path.abspath(a.mod_root)
+    hero_dir = os.path.join(mod_root, "heroes", a.hero)
+    anim_dir = os.path.join(hero_dir, "anim")
+    backup_root = os.path.abspath(a.backup_dir) if a.backup_dir else os.path.abspath(os.path.join(mod_root, "..", "art_preview", "pre_dd1_grade_backup", a.hero))
+    protect = not a.no_emissive_protect
+
+    if a.sync_to_skins:
+        grade_skin_anim(a.hero, hero_dir, anim_dir, a.skins[0], backup_root, a.preset, protect, a.emissive_hue, sync_targets=a.skins[1:])
+    else:
+        for suf in a.skins:
+            grade_skin_anim(a.hero, hero_dir, anim_dir, suf, backup_root, a.preset, protect, a.emissive_hue)
 
     if a.include_covers:
         backup_cover = os.path.join(backup_root, "cover")

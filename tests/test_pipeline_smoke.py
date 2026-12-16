@@ -130,7 +130,7 @@ class PipelineSmokeTests(unittest.TestCase):
         draw.rectangle((36, 16, 56, 48), fill=(40, 225, 255, 255))
 
         grain = dd1_grade.make_locked_grain(64, 64, seed=42)
-        for preset in ("post_heavy_v2", "cover_dd1", "balanced", "none"):
+        for preset in ("dark_lift", "dark_preserve", "subtle", "balanced", "post_heavy_v2", "cover_dd1", "none"):
             out = dd1_grade.apply_dd1_grade(
                 im,
                 preset=preset,
@@ -141,6 +141,11 @@ class PipelineSmokeTests(unittest.TestCase):
             )
             self.assertEqual(out.size, (64, 64))
             self.assertEqual(out.mode, "RGBA")
+
+        stats = dd1_grade.measure_luminance_stats(im)
+        self.assertIn("mean", stats)
+        self.assertIn("p50", stats)
+        self.assertIn(dd1_grade.recommend_dd1_preset(im), dd1_grade.PRESETS)
 
         graded = np.asarray(
             dd1_grade.apply_dd1_grade(
@@ -243,6 +248,31 @@ class PipelineSmokeTests(unittest.TestCase):
             )
             self.assertEqual(res_skel2.returncode, 0, res_skel2.stdout + res_skel2.stderr)
 
+            # Default --y-offset 0.0 must place frame soles flush at Spine world y_bot == 0.0u
+            with open(out_skel, "rb") as fh:
+                parsed_out = spine21.parse(fh.read())
+            att0 = parsed_out["default_skin"][1][1][0][1]
+            self.assertAlmostEqual(att0["y"] - att0["h"] / 2.0, 0.0, places=3)
+
+            # Unified world-scale audit board CLI must succeed on the packed mod
+            audit_board = os.path.join(tmp, "world_scale_audit.png")
+            res_scale = subprocess.run(
+                [
+                    sys.executable,
+                    os.path.join(SCRIPTS_DIR, "audit_world_scales.py"),
+                    "--mod-root",
+                    mod_dir,
+                    "--id",
+                    "test_hero",
+                    "--out",
+                    audit_board,
+                ],
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(res_scale.returncode, 0, res_scale.stdout + res_scale.stderr)
+            self.assertTrue(os.path.isfile(audit_board))
+
     def test_find_walk_stride_synthetic(self):
         with tempfile.TemporaryDirectory() as tmp:
             # Oscillate a lower-half bar with period 30 frames (half-stride swap at frame 15, full return at frame 30)
@@ -311,6 +341,15 @@ class PipelineSmokeTests(unittest.TestCase):
             env=env,
         )
         self.assertEqual(res_help.returncode, 0, res_help.stdout + res_help.stderr)
+
+        res_models = subprocess.run(
+            [sys.executable, os.path.join(SCRIPTS_DIR, "ai_image.py"), "--check-models", "--dry-run"],
+            capture_output=True,
+            text=True,
+            env=env,
+        )
+        self.assertEqual(res_models.returncode, 0, res_models.stdout + res_models.stderr)
+        self.assertIn("/v1/models", res_models.stdout)
 
         with tempfile.TemporaryDirectory() as tmp:
             img_path = os.path.join(tmp, "master.png")

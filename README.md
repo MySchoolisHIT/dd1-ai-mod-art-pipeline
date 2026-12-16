@@ -12,12 +12,12 @@ This toolkit bridges the gap between raw AI image/video generation and Darkest D
 
 ## Key Features
 
-- **Hybrid Flipbook Architecture**: Uses AI image-to-video only where motion matters most (`idle`, `combat`, `walk`), paired with crisp static cels + `fx_overlay` + inherited Spine motion curves for attacks and utility poses.
+- **Hybrid Flipbook Architecture**: Uses AI image-to-video only where motion matters most (`idle`, `combat`, `walk`), paired with crisp static cels + single-source `.fx` + Spine bone `20` motion curves on one-shot attacks and empirically verified **static `dur = 0.000s` `defend` poses (`bones: []`)** matching 18/18 official DD1 heroes (eliminating looped mid-dodge jitter).
 - **Strict PMA Math & Zero-Tolerance Audit**: Converts straight-alpha spritesheets cleanly to Premultiplied Alpha (`max(R,G,B) <= Alpha`, zero RGB leaks where `Alpha == 0`) with `pma_audit.py` and `from_pma()` un-premultiplication before compositing.
-- **Single-Stride Walk Extraction**: `find_walk_stride.py` computes lower-body L1 luminance curves to skip half-cycle opposite-foot swaps and isolate exactly one full same-foot stride cycle from multi-cycle AI videos.
-- **Frontend / Backend Style Decoupling**: Keeps image prompts lean (`~60–100` words for irreversible silhouette, ink cuts, and margins) while offloading shadow crushing, parchment warming, emissive glow protection, and **frame-locked** grain to deterministic code (`dd1_grade.py`).
-- **Pure-Python Spine 2.1.27 `.skel` Binary Packer**: Reads, validates, and writes Spine 2.1.x `.skel` flipbook binaries with `spine21.py` round-trip verification and standardized DD1 foot-centroid anchoring.
-- **Provider-Agnostic Helpers + AI Agent Skill**: Ready to run standalone from CLI or drop directly into AI coding agents (`SKILL.md`).
+- **Single-Stride Walk Extraction**: `find_walk_stride.py` computes lower-body L1 luminance curves (filtering flat peak plateaus and alpha-weighting RGBA cuts) to skip half-cycle opposite-foot swaps and isolate exactly one full same-foot stride cycle from multi-cycle AI videos.
+- **Anatomical World-Scale Parity & Adaptive Grading**: `audit_world_scales.py` aligns all animations on one shared flush floor (`y_bot = 0.0u`, configurable via `--y-offset`) anchored by **anatomical skull-to-sole height** (preventing tall hats/collars/polearms from shrinking the body), while `dd1_grade.py` + `grade_compare_board.py` provide 5+1 bimodal grading presets with emissive glow protection and frame-locked grain.
+- **Pure-Python Spine 2.1.27 `.skel` Binary Packer & Multi-Mode Support**: Reads, validates, and writes Spine 2.1.x `.skel` flipbook binaries with `spine21.py` round-trip verification, automatic `<= 3072x2048` atlas auto-fit, and zero-new-PNG auxiliary mode aliases.
+- **Provider-Agnostic Helpers + AI Agent Skill**: Ready to run standalone from CLI (including `ai_image.py --check-models` capability probing) or drop directly into AI coding agents (`SKILL.md`).
 
 ---
 
@@ -26,9 +26,9 @@ This toolkit bridges the gap between raw AI image/video generation and Darkest D
 ### 1. Five-Stage Gate Workflow (Cost & Quality Control)
 1. **Gate 0 — Backup & Secrets**: Back up live `mod/` art; load API credentials strictly from environment variables.
 2. **Gate 1 — Concept & Master Reference Lock (0 Video Spend)**: Calibrate ~3.8–4.1 head DD1 proportions against a single upright unlit vanilla sprite (`from_pma()`), build a composite Master Reference Card, and lock a single-frame art style reference.
-3. **Gate 2 — Single-Clip Proof (`idle` Only)**: Generate one looped `idle` video, chroma-key, pack PMA `.png`/`.atlas`/`.skel`, and verify against an unlit reference hero before spending video credits on `combat` or `walk`.
-4. **Gate 3 — Full Cast & Contact Board**: Verify `combat` and mid-stride `walk` master frames (handedness, shoulder anatomy, `>= 12%` margins) and all static skill poses on a single contact board before batching.
-5. **Gate 4 — Grade, PMA Pack, Audit & Ship**: Apply `post_heavy_v2` (sprites) and `cover_dd1` (covers), run `pma_audit.py` (must report `0` failures), regenerate `modfiles.txt`, test locally in-game, and publish via Steam Workshop.
+3. **Gate 2 — Single-Clip Proof (`idle` Only)**: Generate one looped `idle` video (with right-facing gaze lock), chroma-key, pack PMA `.png`/`.atlas`/`.skel`, and verify against an unlit reference hero before spending video credits on `combat` or `walk`.
+4. **Gate 3 — Full Cast & Unified Scale Audit**: Verify `combat` and mid-stride `walk` master frames (handedness, shoulder anatomy, `>= 12%` margins), inspect all static skill poses on one contact board, and run `audit_world_scales.py` on one shared flush floor (`y_bot = 0.0u`, anatomical skull-to-sole parity).
+5. **Gate 4 — Adaptive Grade, PMA Pack, Audit & Ship**: Pick presets with `recommend_dd1_preset()` + `grade_compare_board.py` (never double-crushing dark palettes/covers), derive 4 distinct `_A/_B/_C/_D` skins, run `pma_audit.py` (`0` failures), separate clean Workshop `mod/` (`modfiles.txt`, 0 `starting_save/`, `Short <= 255B`, `Desc < 8,000B`) from local `mods/<Mod>/` playtests and external `<Mod>_workshop_gallery/` (`1920x1080`), then publish via Steam Workshop.
 
 ### 2. Frontend vs. Backend Responsibility Split
 
@@ -54,15 +54,17 @@ dd1-ai-mod-art-pipeline/
 │   ├── prompt_and_api_playbook.md  # Reference locking, stride math, sheet slicing, anti-slop checklist
 │   └── retrospective_zh.md         # Candid Chinese engineering retrospective
 ├── scripts/
-│   ├── video_to_frames.py          # FFmpeg extract + smart green/blue chroma key + despill + contact sheet
-│   ├── find_walk_stride.py         # Lower-body L1 curve analyzer to isolate 1 full stride cycle
-│   ├── pack_flipbook.py            # Normalize, anchor feet, optionally grade, pack PMA sheet/.atlas/.skel
-│   ├── dd1_grade.py                # Straight-alpha Route B grading presets + frame-locked grain + emissive protection
-│   ├── grade_mod_sprites.py        # Idempotent batch grader for hero skins (A/B/C/D) & optional covers
+│   ├── video_to_frames.py          # FFmpeg extract + smart green/blue chroma key + palette-safe despill + pad_on_chroma
+│   ├── find_walk_stride.py         # Lower-body L1 valley analyzer (plateau-safe, RGBA-aware) for 1 full stride cycle
+│   ├── pack_flipbook.py            # Normalize, flush floor anchor (--y-offset), 3072x2048 auto-fit, pack PMA/.atlas/.skel
+│   ├── audit_world_scales.py       # Unified Spine 2.1.27 world-scale & floor-grounding audit board across all anims
+│   ├── dd1_grade.py                # Straight-alpha 5+1 bimodal grading presets + recommend_dd1_preset + frame-locked grain
+│   ├── grade_compare_board.py      # Side-by-side grading preset comparison over a real dungeon backdrop
+│   ├── grade_mod_sprites.py        # Idempotent per-skin batch grader (defaults --skins A) & optional covers
 │   ├── pma_audit.py                # Zero-tolerance PMA verifier for all RGBA PNGs under mod/
 │   ├── spine21.py                  # Minimal Spine 2.1.x binary .skel parser/serializer & round-trip verifier
-│   ├── update_modfiles.py          # Regenerates sorted UTF-8 (no BOM, LF) modfiles.txt excluding starting_save
-│   ├── ai_image.py                 # Provider-agnostic OpenAI-compatible /v1/images helper
+│   ├── update_modfiles.py          # Regenerates sorted UTF-8 (no BOM, LF) modfiles.txt excluding starting_save & .log
+│   ├── ai_image.py                 # Provider-agnostic OpenAI-compatible /v1/images helper (+ --check-models)
 │   ├── seedance_video.py           # Cross-platform Seedance-compatible image-to-video task runner
 │   └── seedance_video.ps1          # Windows PowerShell Seedance-compatible image-to-video runner
 └── tests/

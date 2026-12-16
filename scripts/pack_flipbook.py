@@ -129,7 +129,7 @@ def normalize_frames(paths, target_h=430, pad=2, no_x_clamp=False):
     for im, (dx, dy) in zip(raw_imgs, shifts):
         tmp = Image.new("RGBA", (union_w, union_h), (0, 0, 0, 0))
         tmp.alpha_composite(im, (dx - ux0, dy - uy0))
-        resized = tmp.resize((scaled_w, scaled_h), Image.LANCZOS)
+        resized = from_pma(to_pma(tmp).resize((scaled_w, scaled_h), Image.BILINEAR))
         cell = Image.new("RGBA", (cell_w, cell_h), (0, 0, 0, 0))
         cell.alpha_composite(resized, (pad, pad))
         norm_frames.append(cell)
@@ -138,14 +138,10 @@ def normalize_frames(paths, target_h=430, pad=2, no_x_clamp=False):
     return norm_frames, cell_w, cell_h, feet_cx_in_cell
 
 
-def pack_sheet_and_atlas(frames, anim_name, floor_img, cell_w, cell_h, png_path, atlas_path):
-    n = len(frames)
-    gap = 4
-    margin = 3
-    cols = min(n, max(1, (3072 - margin * 2 + gap) // (cell_w + gap)))
+def compute_sheet_layout(n, cell_w, cell_h, fw, fh, gap=4, margin=3, max_w=3072):
+    """Compute spritesheet grid dimensions and floor placement for n uniform cells."""
+    cols = min(n, max(1, (max_w - margin * 2 + gap) // (cell_w + gap)))
     rows = math.ceil(n / cols)
-    fw, fh = floor_img.size
-
     last_row_count = n % cols if (n % cols) != 0 else cols
     rem_x = margin + last_row_count * (cell_w + gap)
     sheet_w = margin * 2 + cols * cell_w + (cols - 1) * gap
@@ -156,6 +152,17 @@ def pack_sheet_and_atlas(frames, anim_name, floor_img, cell_w, cell_h, png_path,
         floor_xy = (margin, margin + rows * (cell_h + gap))
         sheet_w = max(sheet_w, margin * 2 + fw)
         sheet_h = margin * 2 + rows * cell_h + rows * gap + fh
+    return cols, rows, floor_xy, sheet_w, sheet_h
+
+
+def pack_sheet_and_atlas(frames, anim_name, floor_img, cell_w, cell_h, png_path, atlas_path):
+    n = len(frames)
+    gap = 4
+    margin = 3
+    fw, fh = floor_img.size
+    cols, rows, floor_xy, sheet_w, sheet_h = compute_sheet_layout(
+        n, cell_w, cell_h, fw, fh, gap=gap, margin=margin, max_w=3072
+    )
 
     if sheet_w > 3072 or sheet_h > 2048:
         raise ValueError(f"Spritesheet {sheet_w}x{sheet_h} exceeds DD1 safe limit (3072x2048)")
@@ -204,14 +211,14 @@ def pack_sheet_and_atlas(frames, anim_name, floor_img, cell_w, cell_h, png_path,
     return sheet_w, sheet_h
 
 
-def build_skel(hero, anim_name, n_frames, cell_w, cell_h, feet_cx_in_cell, duration, sp_scale, ref_skel, skel_path):
+def build_skel(hero, anim_name, n_frames, cell_w, cell_h, feet_cx_in_cell, duration, sp_scale, ref_skel, skel_path, y_offset=0.0):
     raw_tpl = open(ref_skel, "rb").read()
     d = spine21.parse(raw_tpl)
 
     w_sp = float(cell_w * sp_scale)
     h_sp = float(cell_h * sp_scale)
     x_sp = float((cell_w / 2.0 - feet_cx_in_cell) * sp_scale)
-    y_sp = float((h_sp / 2.0) - 4.0)
+    y_sp = float((h_sp / 2.0) + float(y_offset))
 
     d["hash"] = f"{hero}-rework-{anim_name}"
     d["width"] = w_sp
@@ -320,12 +327,14 @@ def main():
     ap.add_argument("--ref-png", default=None, help="Optional reference PMA .png paired with --ref-atlas")
     ap.add_argument("--ref-region", default="idle_000", help="Region name in --ref-atlas for side-by-side preview GIF")
     ap.add_argument("--duration", type=float, default=2.0, help="Animation loop duration in seconds")
-    ap.add_argument("--target-h", type=int, default=430, help="Scaled sprite height in pixels (default: 430)")
-    ap.add_argument("--sp-scale", type=float, default=0.645, help="Pixel-to-Spine attachment scale factor (default: 0.645)")
+    ap.add_argument("--target-h", type=int, default=430, help="Desired world-equivalent sprite height in pixels (default: 430)")
+    ap.add_argument("--sp-scale", type=float, default=0.645, help="Pixel-to-Spine attachment scale factor at target-h (default: 0.645)")
+    ap.add_argument("--y-offset", type=float, default=0.0, help="Vertical Spine-unit offset relative to flush floor y_bot=0 (default: 0.0; pass -4.0 for legacy slight shadow sink)")
+    ap.add_argument("--no-auto-fit", action="store_true", help="Fail immediately if --target-h exceeds 3072x2048 instead of stepping down packed pixel height")
     ap.add_argument("--no-x-clamp", action="store_true", help="Disable +/-6px horizontal feet drift clamping")
     ap.add_argument("--dd1-grade", choices=list(PRESETS.keys()), default="none", help="Optional straight-alpha DD1 value/shadow/grain grading preset before PMA packing")
     ap.add_argument("--no-emissive-protect", action="store_true", help="Disable emissive VFX protection during --dd1-grade")
-    ap.add_argument("--emissive-hue", choices=list(EMISSIVE_HUES), default="cool_cyan", help="Emissive VFX hue preset to protect during --dd1-grade (default: cool_cyan)")
+    ap.add_argument("--emissive-hue", choices=list(EMISSIVE_HUES), default="none", help="Emissive VFX hue preset to protect during --dd1-grade (default: none)")
     ap.add_argument("--preview-gif", default=None, help="Optional output path for dark-background preview GIF")
     a = ap.parse_args()
 
@@ -333,7 +342,33 @@ def main():
     if not paths:
         raise SystemExit(f"No PNGs found in {a.frames_dir}")
 
-    norm_frames, cw, ch, feet_cx = normalize_frames(paths, target_h=a.target_h, no_x_clamp=a.no_x_clamp)
+    floor_img = load_floor_shadow(a.floor_png, a.ref_atlas, a.ref_png)
+    fw, fh = floor_img.size
+
+    candidates = [a.target_h] if a.no_auto_fit else [a.target_h] + [
+        h for h in (540, 500, 470, 440, 405, 380, 360, 340, 320, 280) if h < a.target_h
+    ]
+    chosen = None
+    last_attempt = None
+    for try_h in candidates:
+        norm_frames, cw, ch, feet_cx = normalize_frames(paths, target_h=try_h, no_x_clamp=a.no_x_clamp)
+        _, _, _, try_sw, try_sh = compute_sheet_layout(len(norm_frames), cw, ch, fw, fh)
+        last_attempt = (try_h, norm_frames, cw, ch, feet_cx, try_sw, try_sh)
+        if try_sw <= 3072 and try_sh <= 2048:
+            chosen = last_attempt
+            break
+
+    if chosen is None:
+        packed_h, norm_frames, cw, ch, feet_cx, try_sw, try_sh = last_attempt
+        if not a.no_auto_fit:
+            raise ValueError(f"Spritesheet {try_sw}x{try_sh} exceeds DD1 safe limit (3072x2048) even at packed_h={packed_h}")
+    else:
+        packed_h, norm_frames, cw, ch, feet_cx, try_sw, try_sh = chosen
+
+    sp_eff = a.sp_scale * (float(a.target_h) / float(packed_h))
+    if packed_h != a.target_h:
+        print(f"Auto-fit packed_h={packed_h} (world_h={a.target_h}, sp_eff={sp_eff:.6f}) -> sheet {try_sw}x{try_sh}")
+
     if a.dd1_grade != "none":
         shared_grain = make_locked_grain(ch, cw, seed=42)
         anim_grain = PRESETS[a.dd1_grade]["anim_grain"]
@@ -348,7 +383,6 @@ def main():
             )
             for fr in norm_frames
         ]
-    floor_img = load_floor_shadow(a.floor_png, a.ref_atlas, a.ref_png)
 
     hero_dir = os.path.join(a.out_mod, "heroes", a.hero)
     png_path = os.path.join(hero_dir, f"{a.hero}_{a.skin}", "anim", f"{a.hero}.sprite.{a.anim}.png")
@@ -357,9 +391,9 @@ def main():
 
     sw, sh = pack_sheet_and_atlas(norm_frames, a.anim, floor_img, cw, ch, png_path, atlas_path)
     sz, x_sp, y_sp, w_sp, h_sp = build_skel(
-        a.hero, a.anim, len(norm_frames), cw, ch, feet_cx, a.duration, a.sp_scale, a.ref_skel, skel_path
+        a.hero, a.anim, len(norm_frames), cw, ch, feet_cx, a.duration, sp_eff, a.ref_skel, skel_path, y_offset=a.y_offset
     )
-    print(f"Packed {a.hero}.{a.anim}: {len(norm_frames)} frames, cell={cw}x{ch}, sheet={sw}x{sh}, skel={sz}B, spine_pos=({x_sp:.1f},{y_sp:.1f}) size=({w_sp:.1f},{h_sp:.1f})")
+    print(f"Packed {a.hero}.{a.anim}: {len(norm_frames)} frames, cell={cw}x{ch}, packed_h={packed_h}, world_h={a.target_h}, sp_eff={sp_eff:.6f}, sheet={sw}x{sh}, skel={sz}B, spine_pos=({x_sp:.1f},{y_sp:.1f}) size=({w_sp:.1f},{h_sp:.1f})")
 
     if a.preview_gif:
         ref_img = extract_ref_region(a.ref_atlas, a.ref_png, a.ref_region)

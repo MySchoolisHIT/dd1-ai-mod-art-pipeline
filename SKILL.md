@@ -1,7 +1,7 @@
 ---
 name: dd1-ai-mod-art-pipeline
 description: >-
-  End-to-end AI-assisted art, flipbook-style animation, PMA asset packing,
+  End-to-end AI-assisted art, hybrid flipbook animation, PMA asset packing,
   validation, and Steam Workshop publishing workflow for Darkest Dungeon 1 class
   mods. Activate when creating or reworking DD1 hero sprites, animations, Spine
   2.1.27 flipbooks, VFX/UI/equipment sheets, fixing in-game white halos (PMA),
@@ -10,90 +10,55 @@ description: >-
 
 # Darkest Dungeon 1 AI-Assisted Mod Art & Animation Pipeline
 
-Reusable production workflow for building or reworking Darkest Dungeon 1 hero class
-mods using AI concepting, Seedance-compatible video-to-flipbook loops, multi-item
-transparent sprite sheets, strict Premultiplied Alpha (PMA) compositing, Spine 2.1.27
-packing, and Steam Workshop publishing.
+Reusable production workflow for building or reworking Darkest Dungeon 1 class mods using AI concepting, image-to-video flipbook loops (`VIDEO_API_BASE` / `VIDEO_API_KEY`), `#00FF00` chroma-screen batched sprite sheets, strict Premultiplied Alpha (PMA) compositing, Spine 2.1.27 packing, and Steam Workshop publishing.
 
-> **Companion Code/Mechanics KB (External)**: For `.darkest`, Buff, Effect, and 2026
-> Build 28385 mechanics syntax and static validation, refer to the separate external
-> community repository [Non-night/darkest-dungeon-kb](https://github.com/Non-night/darkest-dungeon-kb)
-> (not bundled in this repository).
+> **Companion Code/Mechanics KB (External)**: For `.darkest`, Buff, Effect, and 2026 Build 28385 mechanics syntax and static validation, refer to the separate external community repository [Non-night/darkest-dungeon-kb](https://github.com/Non-night/darkest-dungeon-kb) (not bundled in this repository).
 
-## 1. Architecture Decision: Flipbook-Style Hybrid Animation
+## 1. Architecture: Hybrid Flipbook + Motion-Cel Animation
 
-Do not generate true-bone Spine rigs from AI-painted cutouts for `idle`/`combat`/`walk` loops.
-Split animations by visual return on effort:
+Do not generate bone-cutout Spine rigs from AI paintings for loops — and never fall back to pure Spine bone rigs when an I2V backend fails or refuses; stop at Gate 2 and switch I2V backends instead. Split assets by return on effort:
 
-1. **AI Video-to-Flipbook (3 core loops only)**:
-   - `idle`: ~30 frames @ 15–28.6 fps (`~1.05s` agile vanilla single-cycle pacing, or `2.0s` for heavy/slow stances), gentle breathing/cloak sway.
-   - `combat`: ~16–28 frames (`~0.96s–1.87s` base agile stance; up to `2.0s` for slow/transcendent stances), battle-ready guard stance.
-   - `walk`: ~32 frames @ 30 fps (`duration = 1.07s`), single full stride cycle.
-2. **Static Cel + `fx_overlay` + Inherited Spine Motion (Attacks & Utility)**:
-   - Attack poses (`attack_*`), `defend`, `camp`, and `investigate` use single static poses paired with an animated `fx_overlay` slot fade and inherited DD1 Spine bone `20` motion curves.
-   - **Critical**: Keep both `defend` and `death` clips intact inside `defend.skel`.
-3. **Resolve (`heroic` / `afflicted`)**:
-   - Preserve the existing 3-layer `.skel` and `.atlas` mesh structure; swap only the backing PNG regions cleanly mapped to those atlas coordinates.
-4. **Sheet-Batched Small Assets**:
-   - Batch VFX (2x2 grid), Lv0-4 weapons (5-column strip), Lv0-4 armours (5-column strip), and halo/crown overlays (2-panel) onto single transparent RGBA generations (`--background transparent`) and slice by alpha-projection valleys.
+1. **AI Image-to-Video Flipbooks (3 core loops only)**:
+   - `idle`: ~30 frames (`~1.05s` agile pacing or `2.0s` heavy stance), gentle breathing/cloak sway.
+   - `combat`: ~16–28 frames (`~0.96s–2.0s`), battle-ready guard stance.
+   - `walk`: ~32 frames @ 30 fps (`1.07s`), single full stride cycle.
+2. **Motion Cels + Single-Source VFX (Attacks & Utility)**:
+   - Default `attack_*`, `camp`, and `investigate` to single static cels paired with subtle Spine bone `20` directional lunge/recoil curves on one-shot attacks. Optionally use **2–3 keyframe cel switches** on 1–2 signature martial attacks when crisp swing/thrust payoff justifies the frames.
+   - **Static `defend` Invariant**: Keep `defend` and all `defend_<mode>` clips as **`dur = 0.000s` steady poses (`bones: []`)** — matching 18/18 official DD1 heroes. DD1 loops `defend` (`loop = true`) across the dodge/hit slide while C++ drives the motion; adding bone recoil timelines causes visible mid-dodge loop jitter. Preserve `death` (fade/sink curve) alongside `defend` and `defend_<mode>` inside `defend.skel`.
+   - **Single-Source VFX**: Never put the same slash/beam/impact in both `attack_*.skel` (`fx_overlay`) and `.art.darkest` (`.fx`); `.fx` owns target impacts & beams while `fx_overlay` stays performer-attached or is omitted.
+   - **Multi-Mode Packing & Zero-New-PNG Aliases**: Pack distinct visual modes into one `<= 3072x2048` `combat.skel` with frame-0 parity and relative `T_SCALE` (`1.0 -> 1.015 -> 1.0`); auxiliary state-machine modes without distinct artwork can alias `combat_<mode>` / `defend_<mode>` inside `combat.skel` & `defend.skel` with **zero new PNGs**.
+3. **Resolve (`heroic` / `afflicted`) & UI Badges**: Keep existing 3-layer `.skel`/`.atlas` geometry; swap only backing PNG regions. Supply `24x24` PMA tray badges (`overlays/tray_<trait_id>.png`) for custom `trait_library` afflictions/virtues, and size town event art to `500x240` (keeping event scroll copy concise so it never overflows the parchment).
+4. **Zero-Cost `#00FF00` Sheet Batching & Hue Derivation**: Default to an integrated `image-generator` on solid `#00FF00` for `4x2`/`2x2` framed square icons (non-green spans + 3–4px inward inset, no edge keying) and freeform sheets (`2x2` VFX, `5x2` equipment, `3x2` trinkets, 2-panel resolve overlays, 3-pose strips via `key_green_smart` + valley slicing; `--background transparent` via [ai_image.py](./scripts/ai_image.py) is optional fallback). Derive empowered/morphed combat skill icons programmatically in straight alpha from the base high-res icon crop (preserving frame/ink while shifting emissive core hue before `to_pma()`).
 
-## 2. Five-Stage Gate Workflow (Budget & Quality Control)
+## 2. Five-Stage Gate Workflow (Cost & Quality Control)
 
-Never burn video or batch-generation budget without passing the prior gate.
+- **Provider Policy**: Default **all** concepts, masters, static poses, batched sheets, and UI art to an integrated `image-generator` (0 external credits) at **low concurrency (1–2 calls in flight)** with clean single-pass prompts to avoid `HTTP 503` burst capacity failures. Reserve external paid APIs for I2V ([seedance_video.py](./scripts/seedance_video.py) / [seedance_video.ps1](./scripts/seedance_video.ps1) or DashScope/Wan-compatible endpoints via `VIDEO_API_BASE` + `VIDEO_API_KEY`); never assume a video-relay key supports image models — probe `GET /v1/models` via `ai_image.py --check-models` before relying on external image fallback.
+- **Gate 0 (Backup & Secrets)**: Copy live `mod/` art to `art_preview/legacy_backup/` first; read API credentials exclusively from environment variables (`IMAGE_API_BASE`, `IMAGE_API_KEY`, `VIDEO_API_BASE`, `VIDEO_API_KEY`) and never hardcode tokens in tracked files.
+- **Gate 1 (Concept & Reference Lock)**: Pair upright official DD1 hero crops (locking `~3.8–4.1` head proportions, bold Mignola ink/black shadow cuts, and hollow pitch-black eye sockets) with a **2x2 zoomed-only character feature callout sheet** (hair/collar/armor/weapon/cape crops — never zero refs, and never a tall 7-head full-body splash). Pick 1 of 2–3 concepts, audit dual checklists (identity + DD1 style), and build a composite Master Reference Card + single-frame style ref (`idle_000`, never spritesheets). Leave overall darkening/grime/grain to [dd1_grade.py](./scripts/dd1_grade.py).
+- **Gate 2 (`idle` Strict End-to-End Kill-Switch)**: Generate `idle` on `#00FF00` (or `#2040FF` for green outfits), clean/re-pad via `pad_on_chroma()` (`>= 18–20%` margins, even dims), run **1 single-shot I2V proof** (`first_frame` + `last_frame`, `ratio: adaptive`, `480P` for narrow `2:3`/`9:16` silhouettes or `720P` for wide `3:4`/`1:1`/`4:3` poses & thin weapons, disable LLM prompt rewriting where supported) with an explicit **right-facing gaze lock** (zero horizontal head-turn / no `"head poise shift"`), extract/key via [video_to_frames.py](./scripts/video_to_frames.py) (`--despill-mode none` for heroes wearing interior green jade/emerald details, or `gold|crimson|teal` otherwise), pack via [pack_flipbook.py](./scripts/pack_flipbook.py), and verify live preview GIF (zero foot drift, no gaze-wander, clean cutout) **before** drawing `combat`/`walk`/static poses/UI/equipment or spending further video credits.
+- **Gate 3 (Full Cast & Scale Audit)**: Generate `combat` + dedicated **mid-stride** `walk` master (no floor shadow), extract one stride cycle via [find_walk_stride.py](./scripts/find_walk_stride.py), generate `3:4`/`4:3` static poses (`>= 12%` margins), inspect contact board, run [audit_world_scales.py](./scripts/audit_world_scales.py) across all animations on one floor line (anchor `idle` itself by **anatomical skull-to-sole height** ~`295–315u` against vanilla heroes — allowing tall crowns/collars/polearms above the skull up to `~355–410u` rather than normalizing total bbox to `~315u`, and keep soles flush at `y_bot = 0.0u`), and clear the Anti-AI-Slop check in [prompt_and_api_playbook.md](./docs/prompt_and_api_playbook.md).
+- **Gate 4 (Grade, Pack, Validate & Publish)**:
+  1. Benchmark against **unlit** vanilla sprites (`lum < 25` ~50–63%, `p50 <= 10`, `mean` ~27–37, `p90` ~100–120; check `p50` + `dark<64` so soft grey shading isn't missed and already-dark sprites/covers aren't double-crushed).
+  2. Run `recommend_dd1_preset()` + [grade_compare_board.py](./scripts/grade_compare_board.py) over a real dungeon backdrop before packing (`apply_dd1_grade()` expects/returns straight alpha — never call `from_pma()` on it; `--emissive-hue` defaults to `"none"`, opt in explicitly to protect glows; measure `mean`/`p50` before applying `cover_dd1` to already-dark covers/headers).
+  3. Grade skins independently via [grade_mod_sprites.py](./scripts/grade_mod_sprites.py) (defaults to `--skins A`; won't overwrite `_B/_C/_D` unless `--sync-to-skins` is set), derive real `_B/_C/_D` variants in straight alpha (verify `4/4` distinct SHA-256 hashes), then save everything through `to_pma()`.
+  4. Verify `0.0%` PMA overflow via [pma_audit.py](./scripts/pma_audit.py), keep Workshop `mod/` clean (0 `starting_save/`, 0 gallery/temp files, regenerated `modfiles.txt` via [update_modfiles.py](./scripts/update_modfiles.py), preserved `<PublishedFileId>` across script runs), deploy local playtests to `<DARKEST_DUNGEON_DIR>/mods/<Mod>/` without `modfiles.txt`, test live in-game, keep `<ItemDescriptionShort>` `<= 255` and `<ItemDescription>` `< 8,000` UTF-8 bytes, store bilingual gallery slides outside `mod/` (`<Mod>_workshop_gallery/`), and publish via `_windows\win32\steam_workshop_upload.exe`.
 
-### Image vs. Video Provider Policy (Cost Control)
-- **Images (Built-In First)**: Default **ALL** concepting, master frames, static attack/utility poses, and UI/keyart generation to a built-in agent `image-generator` (0 external API credits) when available.
-- **Video (External API)**: Reserve external image-to-video APIs (Seedance-compatible endpoint configured via `VIDEO_API_BASE` and `VIDEO_API_KEY`, invoked with [seedance_video.py](./scripts/seedance_video.py) or [seedance_video.ps1](./scripts/seedance_video.ps1)) strictly for **image-to-video** generation (`idle`, `combat`, `walk`).
-- **External Image Fallback**: Call [ai_image.py](./scripts/ai_image.py) (`IMAGE_API_BASE` + `IMAGE_API_KEY`) when an integrated generator is unavailable/blocked or fails to match an asset requirement after retries, or when true `--background transparent` sheet batching is explicitly desired.
+## 3. DD1 Engine Invariants vs. Pipeline Conventions
 
-### Gate 0: Backup & Secret Hygiene
-1. Copy existing live art from `mod/` to `art_preview/legacy_backup/` before any destructive edit.
-2. Read API credentials exclusively from environment variables (`IMAGE_API_BASE`, `IMAGE_API_KEY`, `VIDEO_API_BASE`, `VIDEO_API_KEY`). **Never** hardcode tokens in scripts, configs, prompts, or tracked files.
+**Non-Negotiable DD1 Engine Invariants** (details in [dd1_engine_pitfalls.md](./docs/dd1_engine_pitfalls.md)):
+- **Premultiplied Alpha (PMA)**: `GL_ONE, GL_ONE_MINUS_SRC_ALPHA` requires `max(R,G,B) <= Alpha` and `Alpha == 0 => RGB=0` on all RGBA PNGs.
+- **Atlas Ceiling**: Flipbook PNGs `<= 3072x2048` (`pack_flipbook.py` auto-fits `packed_h` with `sp_eff = sp_scale * (target_h / packed_h)`).
+- **Single-Source VFX & Static `defend` + `death`**: No duplicate `.fx` + `fx_overlay`; keep `defend` & `defend_<mode>` at `dur = 0.000s` (`bones: []`) alongside `death` inside `defend.skel`.
+- **Monster `flipX=1` Contracts**: Pack monsters facing **RIGHT**, include `fxchest`..`fxdeath` bones, and supply `16x256` `tint.png` LUTs.
+- **Steam Workshop Upload**: Invoke `_windows\win32\steam_workshop_upload.exe` (not outer `_windows\`) piping `echo.`, keep `<ItemDescriptionShort>` `<= 255` and `<ItemDescription>` `< 8,000` UTF-8 bytes, and keep `starting_save/` + gallery slides strictly outside `mod/`.
 
-### Gate 1: Concept & Master Reference Lock (0 Video Spend)
-1. Generate 2-3 concept directions and pick one winner.
-2. Lock **authentic DD1 miniature proportions (`~3.8–4.1` heads tall)** by calibrating against an **upright official single-frame DD1 hero crop** (e.g., `highwayman` or `musketeer`, extracted with `from_pma()` and rotated upright) paired with costume-only callouts (avoid passing tall realistic full-body drafts as proportion references).
-3. Assemble a composite **Master Reference Card** (full-body silhouette + zoomed equipment/head callouts + flat color swatches).
-4. Extract a **single-frame** DD1 art-style reference (crop one frame like `idle_000` from a reference hero; never pass a 30-frame spritesheet as a style reference).
-5. Design for low-res legibility: bold dark ink outlines, solid pure-black shadow polygons, pitch-black hollow eye sockets, and clear damage silhouettes survive 480p video + 430px downscaling; micro-scratches and fine noise flicker and must be avoided.
-6. **Frontend (Image Model) vs. Backend (Code Pipeline) Split**: Image prompts must ONLY govern irreversible geometry, angular linework, proportions, silhouette/shadow cuts, accessories, and margins. **Never** put luminance targets, black-% rules, parchment noise/grime, ground shadows, or palette recolors into image prompts — handle all value grading and grain uniformly in [dd1_grade.py](./scripts/dd1_grade.py).
-
-### Gate 2: Single-Clip End-to-End Proof (`idle` Only)
-1. Generate the `idle` master frame on a solid chroma screen chosen by hero palette: `#00FF00` **chroma green** (`--key-color green`, `key_green_smart`) for indigo/purple/cyan-flame heroes, or `#2040FF` **royal blue** (`--key-color blue`, `key_blue_smart`) for green/forest-palette heroes (avoid white backdrops for ivory/white outfits).
-2. Run Seedance (`480p`, `5s`, `ratio: "adaptive"`) via [seedance_video.py](./scripts/seedance_video.py) (`--loop-frame`) or [seedance_video.ps1](./scripts/seedance_video.ps1) (`-LoopFrame`) with `first_frame` + `last_frame` set to the same master image for a locked camera seamless loop.
-3. Extract frames and chroma-key with [video_to_frames.py](./scripts/video_to_frames.py), verify loop seam, pack PMA `.png`/`.atlas`/`.skel` with [pack_flipbook.py](./scripts/pack_flipbook.py), and inspect the side-by-side preview GIF against an unlit vanilla/Workshop reference hero before generating `combat` or `walk`.
-
-### Gate 3: Full Cast & Poses Board
-1. Generate `combat` and `walk` master frames and verify 3/4 en-garde shoulder/off-hand anatomy, handedness, and `>= 12%` chroma margins **before** generating videos.
-   - **Anti-Awkward `walk` Master Rule**: **Always** draw the `walk` master frame already **mid-stride** (front foot stepping forward, rear foot pushing off, arms swinging naturally — never start `walk` from a standing idle pose), on a flat chroma background with **no floor shadow**.
-2. Generate `combat` and `walk` videos via `seedance-2.5`.
-   - **Walk Prompt & Stride Extraction Rule**: Prompt explicitly for `"locked static orthographic 2D game sprite camera, zero zoom, zero pan"` and `"marching in place on a treadmill"` (no floor shadow). Never compress a 5-second clip (3-4 strides) into 1 second: run [find_walk_stride.py](./scripts/find_walk_stride.py) (lower-half 45% L1 difference relative to frame 0, skipping the half-cycle opposite-foot swap) to isolate **one full same-foot stride cycle**, then pass `--start-frame` / `--end-frame` to [video_to_frames.py](./scripts/video_to_frames.py) (`--frames 32 --fps 30`).
-3. Generate static skill/utility poses on `3:4` or `4:3` canvases with **>= 12% margins** to avoid clipping weapon tips or capes.
-4. Inspect all poses on one combined contact board; specifically check for clipped tips, 3/4 torso sword-hand swaps on deep lunges/thrusts, and rear off-hand shoulder attachment on en-garde stances.
-
-### Gate 4: PMA Pack, Audit, Local Test & Steam Upload
-1. **Zero-Torch-Bias Benchmarking**: When auditing colors/values against official DD1 heroes, extract **raw unlit** sprites (`heroes/*/*_A/anim/*.sprite.investigate.png` via `from_pma()`, upright-rotated, excluding `shadow`) rather than lit in-game dungeon screenshots. Official DD1 heroes average ~50–63% near-black ink/shadow coverage (`lum < 25`) and ~27–37 overall luminance.
-2. **DD1 Route B Post-Grading Preset Split ([dd1_grade.py](./scripts/dd1_grade.py) / [grade_mod_sprites.py](./scripts/grade_mod_sprites.py))**: Run in straight alpha **before** `to_pma()` (also via `pack_flipbook.py --dd1-grade post_heavy_v2`):
-   - **Transparent Sprites & Flipbooks (`post_heavy_v2`)**: Crushes shadows toward DD1 ink density, compresses overly bright midtones/highlights, protects configurable emissive VFX glows, and applies organic parchment grain (`0.08` **frame-locked** across flipbook frames to prevent boiling flicker; `0.12` on static cels). Always skip `floor`, `fx_overlay`, standalone `fx/`, and small `72x72` UI icons.
-   - **Full-Scene Covers & Guild Headers (`cover_dd1`)**: Use `cover_dd1` (softer shadow floor) on `preview_icon.png`, `<hero>_guild_header.png`, and keyart banners so foreground characters match sprite darkness without crushing dark background stone/ruins into flat black.
-3. Composite shadows/layers in straight alpha (`from_pma()` on any extracted DD1/Workshop shadow assets first), convert every final RGBA sprite sheet and UI texture via `to_pma()` as the last save step.
-4. Run [pma_audit.py](./scripts/pma_audit.py) across `mod/`: verify `0.0%` `RGB > Alpha` overflow and `0` zero-alpha non-zero RGB leaks.
-5. Regenerate `mod/modfiles.txt` via [update_modfiles.py](./scripts/update_modfiles.py) (excluding `modfiles.txt` and any `starting_save`).
-6. Run your mod verifier (`0 errors`), mirror to your local game `mods/` directory (excluding `modfiles.txt`) for live in-game verification, then publish via `_windows\win32\steam_workshop_upload.exe`. Note that `steam_workshop_upload.exe` uploads mod files, `preview_icon.png`, `project.xml`, and change notes only; public Steam Workshop gallery images/GIFs (use clean **solo centered** hero GIFs, not vanilla comparisons) are uploaded on the Workshop web page.
-
-## 3. Non-Negotiable DD1 Engine Invariants (Quick Checklist)
-
-- **Premultiplied Alpha (PMA) Mandatory**: DD1 renders with `GL_ONE, GL_ONE_MINUS_SRC_ALPHA`. Straight-alpha PNGs create bright halos around ink outlines in-game. Every live RGBA PNG must enforce `max(R, G, B) <= Alpha` and `Alpha == 0 => R=G=B=0`.
-- **Atlas Size Limit**: Keep packed flipbook PNG dimensions `<= 3072x2048` (e.g., use a 7x4 grid and adjust `--target-h` for wide `combat` frames).
-- **Spine 2.1.27 Unified Scale & Anchoring**: Keep `root` scale `1.065`, attachment `sp_scale = 0.645`, anchor feet bottom-band centroid over `floor` (`y = h/2 - 4`), and verify `.skel` output with `spine21.parse()` round-trip.
-- **Chroma Key + Despill (`#00FF00` Green / `#2040FF` Blue)**: Choose `#00FF00` green (`--key-color green`) for indigo/purple/cyan-flame heroes or `#2040FF` blue (`--key-color blue`) for green-palette heroes. Always unmix screen color `(obs - (1 - a) * bg) / a`, spill-suppress the key channel, and separate compression holes from intentional costume details.
-- **Pillow GIF Palette Safety**: Never call `.convert("P", palette=Image.ADAPTIVE)` directly on an `"RGBA"` Pillow image (it can corrupt palette entries to bright red). Always convert `.convert("RGB").convert("P", palette=Image.ADAPTIVE, ...)` first.
-- **Fake Checkerboard Defense**: Always inspect outputs generated with `--background opaque`; strip baked grey/white checkerboards before packing.
-- **Steam Workshop Uploader**: Always invoke `<DARKEST_DUNGEON_DIR>\_windows\win32\steam_workshop_upload.exe` from inside `_windows\win32\` (not the outer `_windows\` stub, which fails with missing DLL `0xC0000135`) and pipe `echo.` via `cmd /c "echo. | steam_workshop_upload.exe <project.xml>"` so it exits `0` without hanging on `Press any key to continue`.
+**Recommended Pipeline Conventions**:
+- **Scale & Floor Baseline**: `root=1.065`, `sp_scale=0.645`, `floor=178.5x31.5`, `y_sp = h_sp / 2.0` (`y_bot = 0.0u` flush soles; optional `--y-offset` if a sprite needs slight shadow immersion), anchored by **anatomical skull-to-sole height** (`~295–315u` matching vanilla heroes, letting tall headgear/weapons extend above), validated with `spine21.parse()`.
+- **Chroma & GIF Safety**: Pair `#00FF00` with optional `--despill-mode gold|crimson|teal` (`#2040FF` uses `none`) — **warning**: heroes wearing interior green jade/emerald jewelry or trims on `#00FF00` MUST use `--despill-mode none` (never `teal`, which globally zeroes interior pixels where `G > max(R,B) + 18`); always convert GIFs via `.convert("RGB").convert("P", ...)` before saving.
 
 ## 4. Detailed References & Helper Scripts
 
-- Engine math, PMA audit rules, Spine 2.1.27 contracts, and Workshop upload details: [dd1_engine_pitfalls.md](./docs/dd1_engine_pitfalls.md)
-- Prompt construction, reference cards, Seedance 2.5 parameters, stride math, and sheet slicing: [prompt_and_api_playbook.md](./docs/prompt_and_api_playbook.md)
+- Engine math, 5+1 grading presets, Spine contracts, monster specs, Workshop upload: [dd1_engine_pitfalls.md](./docs/dd1_engine_pitfalls.md)
+- Prompts, master cleaning, I2V stride math, sheet slicing, gallery/attribution: [prompt_and_api_playbook.md](./docs/prompt_and_api_playbook.md)
 - Engineering retrospective (Chinese): [retrospective_zh.md](./docs/retrospective_zh.md)
-- Reusable helpers (in `./scripts/`): [spine21.py](./scripts/spine21.py), [dd1_grade.py](./scripts/dd1_grade.py), [grade_mod_sprites.py](./scripts/grade_mod_sprites.py), [find_walk_stride.py](./scripts/find_walk_stride.py), [seedance_video.py](./scripts/seedance_video.py), [seedance_video.ps1](./scripts/seedance_video.ps1), [ai_image.py](./scripts/ai_image.py), [video_to_frames.py](./scripts/video_to_frames.py), [pack_flipbook.py](./scripts/pack_flipbook.py), [pma_audit.py](./scripts/pma_audit.py), [update_modfiles.py](./scripts/update_modfiles.py)
+- Scripts (`./scripts/`): [spine21.py](./scripts/spine21.py), [dd1_grade.py](./scripts/dd1_grade.py), [grade_compare_board.py](./scripts/grade_compare_board.py), [grade_mod_sprites.py](./scripts/grade_mod_sprites.py), [audit_world_scales.py](./scripts/audit_world_scales.py), [find_walk_stride.py](./scripts/find_walk_stride.py), [ai_image.py](./scripts/ai_image.py), [seedance_video.py](./scripts/seedance_video.py), [seedance_video.ps1](./scripts/seedance_video.ps1), [video_to_frames.py](./scripts/video_to_frames.py), [pack_flipbook.py](./scripts/pack_flipbook.py), [pma_audit.py](./scripts/pma_audit.py), [update_modfiles.py](./scripts/update_modfiles.py)
