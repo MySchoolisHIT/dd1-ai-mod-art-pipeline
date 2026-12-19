@@ -15,7 +15,7 @@
 - **混合序列帧架构（Hybrid Flipbook）**：只把视频生成额度用在最影响观感的 3 个循环动画（`idle`、`combat`、`walk`）；攻击采用“静态单帧 + 单一 `.fx` 来源 + Spine 骨骼 `20` 位移曲线”，`defend` 与 `defend_<mode>` 严格遵循 18/18 原版英雄实证规律保持 **`dur = 0.000s` 静止姿态（`bones: []`）**，消除闪避循环抖动。
 - **严格 PMA 数学转换与零容忍审计**：所有导出图集严格满足 `max(R,G,B) <= Alpha` 且 `Alpha == 0 => RGB == 0`，配合 `pma_audit.py` 自动审计与 `from_pma()` 还原，彻底消除游戏内白边。
 - **单步态周期自动切帧**：`find_walk_stride.py` 通过下半身 45% 区域灰度 L1 曲线（自动过滤峰值平顶并支持 RGBA 透明度加权）跳过“半步换脚极小值”，精确截取一个完整同脚周期。
-- **解剖身高对齐与自适应分级调色**：`audit_world_scales.py` 在统一地面基线（默认 `y_bot = 0.0u`，支持 `--y-offset`）上核查全部动作并按**头顶至脚底解剖身高**对齐（避免高领/王冠/长柄法杖压小人体比例）；`dd1_grade.py` + `grade_compare_board.py` 提供 5+1 双峰分级预设、发光色保护与**帧锁噪点**。
+- **解剖身高对齐、`x = 0` 水平核查与自适应分级调色**：`audit_world_scales.py` 在统一地面基线（默认 `y_bot = 0.0u`，支持 `--y-offset`）上核查全部动作并按**头顶至脚底解剖身高**对齐（避免高领/王冠/长柄法杖压小人体比例），同时校验相对 Spine `x = 0`（`floor` 原点）的脚心水平偏移 `x_ft`；`dd1_grade.py` + `grade_compare_board.py` 提供 5+1 双峰分级预设、发光色保护与**帧锁噪点**。
 - **纯 Python Spine 2.1.27 `.skel` 打包与多形态零新增贴图别名**：支持零外部商业软件依赖的 `.skel` 读写、`spine21.py` 字节级往返验证、`<= 3072x2048` 自动缩帧适配，以及多形态 `combat_<mode>` / `defend_<mode>` 零新增 PNG 复用。
 - **即插即用的 AI Agent Skill**：既可纯命令行运行（含 `ai_image.py --check-models` 模型探测），也可直接放入支持 `SKILL.md` 的 AI 编程代理中作为技能使用。
 
@@ -27,8 +27,8 @@
 1. **Gate 0 — 备份与密钥卫生**：操作前备份现有 `mod/` 美术资源；API 密钥与地址全部通过环境变量读取。
 2. **Gate 1 — 概念与参考锁定（0 视频消耗）**：提取单帧未打光原版英雄作为 ~3.8–4.1 头身比例蓝图，拼装 Master Reference Card，并锁定单帧画风参考图。
 3. **Gate 2 — 单动作端到端验证（仅跑 `idle`）**：生成首尾帧闭环且锁定右向视线的 `idle` 视频，抠图打包并导出与未打光参考英雄的并排预览 GIF，确认比例和贴图无误后再烧后续视频额度。
-4. **Gate 3 — 全姿势总览与统一比例审计**：在提交剩余视频和批产前，核查 `combat` / 起手半步 `walk` 主帧的肩臂解剖、武器左右手与 `>=12%` 留白，并用 `audit_world_scales.py` 在统一地面基线（`y_bot = 0.0u`，按解剖身高对齐）上完成全动作核验。
-5. **Gate 4 — 自适应调色、PMA 打包、审计与发布**：通过 `recommend_dd1_preset()` + `grade_compare_board.py` 选定预设（避免二次压黑暗色立绘/封面），派生 4 套独立 `_A/_B/_C/_D` 皮肤，跑通 `pma_audit.py`（0 失败），隔离干净的工坊目录 `mod/`（含 `modfiles.txt`、0 `starting_save/`、`Short <= 255B`、`Desc < 8,000B`）与本地测试目录 `mods/<Mod>/` 及独立 `1920x1080` 双语照片墙 `<Mod>_workshop_gallery/`，实机验收后再推送工坊。
+4. **Gate 3 — 全姿势总览与统一比例审计**：在提交剩余视频和批产前，核查 `combat` / 起手半步 `walk` 主帧的肩臂解剖、武器左右手、手指数量与 `>=12%` 留白，并用 `audit_world_scales.py` 在统一地面基线（`y_bot = 0.0u`、解剖身高对齐及 `x = 0` 水平 `x_ft` 对齐）上完成全动作核验。
+5. **Gate 4 — 自适应调色、PMA 打包、审计与发布**：通过 `recommend_dd1_preset()` + `grade_compare_board.py` 选定预设（避免二次压黑暗色立绘/封面），默认保留原版美德/折磨光晕与铁冠，派生 4 套独立 `_A/_B/_C/_D` 皮肤，跑通 `pma_audit.py`（0 失败），隔离干净的工坊目录 `mod/`（含 `modfiles.txt`、0 `starting_save/`、`Short <= 255B`、`Desc < 8,000B`、禁用行内 `[code]` 标签）与本地测试目录 `mods/<Mod>/` 及独立 `1920x1080` 双语照片墙 `<Mod>_workshop_gallery/`（单张 PNG/GIF `< 2 MB`、剔除本地开发参数），实机验收后再推送工坊。
 
 ### 2. 前后端职责切分
 
@@ -57,7 +57,7 @@ dd1-ai-mod-art-pipeline/
 │   ├── video_to_frames.py          # FFmpeg 抽帧 + 绿/蓝幕智能抠图、分色去溢色 + pad_on_chroma 预清理
 │   ├── find_walk_stride.py         # 下半身 L1 谷底分析器（过滤峰值平顶、兼容 RGBA），定位单个完整步态周期
 │   ├── pack_flipbook.py            # 帧归一化、贴地锚定（--y-offset）、3072x2048 自动适配与 PMA/.atlas/.skel 打包
-│   ├── audit_world_scales.py       # 全动作统一 Spine 2.1.27 世界身高与接地基线对比审计图生成
+│   ├── audit_world_scales.py       # 全动作统一 Spine 2.1.27 世界身高、接地基线与 x=0 水平偏移对比审计图生成
 │   ├── dd1_grade.py                # Straight-Alpha 5+1 双峰分级预设 + recommend_dd1_preset + 帧锁噪点
 │   ├── grade_compare_board.py      # 真实地牢背景上的多预设调色并排对照图生成
 │   ├── grade_mod_sprites.py        # 幂等按皮肤独立调色工具（默认 --skins A）及可选封面分级

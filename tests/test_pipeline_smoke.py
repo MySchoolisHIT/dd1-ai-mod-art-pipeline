@@ -271,6 +271,78 @@ class PipelineSmokeTests(unittest.TestCase):
                 text=True,
             )
             self.assertEqual(res_scale.returncode, 0, res_scale.stdout + res_scale.stderr)
+            self.assertIn("x_ft=", res_scale.stdout)
+            self.assertIn("x_cx=", res_scale.stdout)
+            self.assertTrue(os.path.isfile(audit_board))
+
+    def test_audit_world_scales_warns_on_horizontal_shift(self):
+        raw_skel = make_minimal_skel_bytes()
+        with tempfile.TemporaryDirectory() as tmp:
+            ref_skel = os.path.join(tmp, "template.skel")
+            with open(ref_skel, "wb") as fh:
+                fh.write(raw_skel)
+
+            frames_dir = os.path.join(tmp, "frames_cut")
+            os.makedirs(frames_dir, exist_ok=True)
+            for k in range(3):
+                fr = Image.new("RGBA", (120, 220), (0, 0, 0, 0))
+                ImageDraw.Draw(fr).rectangle((40, 20, 80, 200), fill=(110, 95, 90, 255))
+                fr.save(os.path.join(frames_dir, f"frame_{k:03d}.png"))
+
+            mod_dir = os.path.join(tmp, "mod")
+            for anim in ("idle", "walk"):
+                res_pack = subprocess.run(
+                    [
+                        sys.executable,
+                        os.path.join(SCRIPTS_DIR, "pack_flipbook.py"),
+                        "--frames-dir",
+                        frames_dir,
+                        "--anim",
+                        anim,
+                        "--hero",
+                        "test_hero",
+                        "--out-mod",
+                        mod_dir,
+                        "--ref-skel",
+                        ref_skel,
+                        "--duration",
+                        "1.0",
+                        "--target-h",
+                        "430",
+                    ],
+                    capture_output=True,
+                    text=True,
+                )
+                self.assertEqual(res_pack.returncode, 0, res_pack.stdout + res_pack.stderr)
+
+            # Shift walk's primary region attachment horizontally by +25u
+            walk_skel = os.path.join(mod_dir, "heroes", "test_hero", "anim", "test_hero.sprite.walk.skel")
+            with open(walk_skel, "rb") as fh:
+                data = spine21.parse(fh.read())
+            for _, atts in data["default_skin"]:
+                for aname, att in atts:
+                    if aname != "floor" and att.get("type", 0) == spine21.A_REGION:
+                        att["x"] += 25.0
+            with open(walk_skel, "wb") as fh:
+                fh.write(spine21.dump(data))
+
+            audit_board = os.path.join(tmp, "x_align_audit.png")
+            res_scale = subprocess.run(
+                [
+                    sys.executable,
+                    os.path.join(SCRIPTS_DIR, "audit_world_scales.py"),
+                    "--mod-root",
+                    mod_dir,
+                    "--id",
+                    "test_hero",
+                    "--out",
+                    audit_board,
+                ],
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(res_scale.returncode, 0, res_scale.stdout + res_scale.stderr)
+            self.assertIn("[WARN: x_ft=", res_scale.stdout)
             self.assertTrue(os.path.isfile(audit_board))
 
     def test_find_walk_stride_synthetic(self):
